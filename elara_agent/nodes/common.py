@@ -46,7 +46,8 @@ class State(TypedDict, total=False):
     kept_at_plan: list[int]  # leads kept when each plan was made
     pages: int
     stop: str  # why the run ends; empty while it goes on
-    go: str  # the step after decide
+    go: str  # the step after decide or enrich
+    enriched: list[int]  # ids of the companies already read about
     note: str
 
 

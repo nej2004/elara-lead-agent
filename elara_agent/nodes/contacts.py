@@ -6,6 +6,8 @@ Named people and checked addresses come in stage 4.
 
 from __future__ import annotations
 
+import re
+
 from ..domains import normalize_domain
 from ..tools.crawler import Page
 from .common import Context
@@ -13,6 +15,9 @@ from .common import Context
 # Mailboxes that reach a person who can pass a sales message on, best first.
 _GOOD = ("purchas", "buy", "acquisti", "sourcing", "production", "produzione", "info", "contact", "office", "hello", "sales")
 _USELESS = ("noreply", "no-reply", "privacy", "gdpr", "dpo", "legal", "jobs", "career", "press", "webmaster", "abuse")
+
+# Italian certified mailboxes, for legal notices only.
+_LEGAL_HOST = re.compile(r"(^|[.-])pec[.-]|legalmail|postacert|certificat", re.I)
 
 
 def best_email(emails: list[str], domain: str) -> str:
@@ -23,7 +28,10 @@ def best_email(emails: list[str], domain: str) -> str:
         good = next((i for i, g in enumerate(_GOOD) if g in box), len(_GOOD))
         return (not normalize_domain(host).endswith(domain), good)
 
-    usable = [e for e in emails if not any(u in e.partition("@")[0] for u in _USELESS)]
+    usable = [
+        e for e in emails
+        if not any(u in e.partition("@")[0] for u in _USELESS) and not _LEGAL_HOST.search(e.partition("@")[2])
+    ]
     return min(usable, key=rank, default="")
 
 

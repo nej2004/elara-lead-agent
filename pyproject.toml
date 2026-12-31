@@ -15,6 +15,7 @@ dependencies = [
     "ddgs>=9.0",
     "crawl4ai>=0.7",
     # Stage 4 adds: dnspython
+    "reportlab>=4.2",
 ]
 
 [dependency-groups]

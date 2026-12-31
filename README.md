@@ -37,13 +37,13 @@ emails come in phase 2.
 | --- | --- | --- |
 | 1 | Chat, uploads, brief and confirm | **Built** and tried with a free model; brief quality still to be checked with Claude |
 | 2 | Finding leads with the loop, limited to 10 | **Built**; its check, 10 real companies that fit, is still to be done with Claude |
-| 3 | Enrich and score | Next |
+| 3 | Enrich and score | **Built**; its check, facts on 3 leads with working source links, is to be done with Claude |
 | 4 | People and emails | Not started |
 | 5 | Save, results table, Excel, known companies | Not started |
 | 6 | Feedback, rules and approval | Not started |
 
 The PRD's plan is about 8 hours of building, with a check at the end of each stage before the next one starts.
-Stages 1 and 2 are built; the rest follow in order.
+Stages 1 to 3 are built; the rest follow in order.
 
 ## The final outcome
 
@@ -146,7 +146,7 @@ flowchart TD
 
 ## How the agent works, step by step
 
-The agent is a LangGraph graph that loops until it has enough leads. Steps 1 to 7 are built; steps 8 to 11 come in stages 3 to 6.
+The agent is a LangGraph graph that loops until it has enough leads. Steps 1 to 8 are built; steps 9 to 11 come in stages 4 to 6.
 
 1. **Intake:** read the uploaded documents with markitdown, read the chat and the client's memory, and write a typed
    brief. Ask a question only when something needed is missing. Wait for the person to confirm.
@@ -182,7 +182,15 @@ The agent is a LangGraph graph that loops until it has enough leads. Steps 1 to 
 - Companies kept before are skipped. Ones dropped before are skipped only if the brief still asks for the same thing.
 - Search engines sometimes answer nothing or slow the agent down. An empty search gets one more try.
 
-Graph order in `graph.py` (steps up to quick_fit are built):
+**How stage 3 runs**
+
+- When the search is over, the agent reads up to 5 pages of each kept company's site: the homepage, then pages about
+  the company, its production, its trade customers and its products. Part of the page limit is kept back for this.
+- A fact is saved only if the words it rests on are really on the page. Each one links to that page.
+- The stronger model then scores all leads from 0 to 100 using only the saved facts, with up to 3 reasons. Missing
+  information keeps a score moderate. The chat lists leads best first; a lead that could not be scored shows `?`.
+
+Graph order in `graph.py` (steps up to score_fit are built):
 
 ```
 intake (brief, confirm) -> plan_queries -> search -> sort_pages -> crawl_lists -> extract_companies -> clean
@@ -249,9 +257,9 @@ on record (R13).
 | R5 | Plan queries, search with ddgs, sort pages and crawl list pages with crawl4ai. Respect robots.txt, wait between requests to the same site, and never crawl LinkedIn or pages behind a login. | 2 | Built |
 | R6 | Pull company names and websites from pages with a typed Claude call. | 2 | Built |
 | R7 | Clean the list and run the quick fit check. Loop back to planning until the number wanted is reached or the run's page or cost limit is hit, and say which. | 2 | Built |
-| R8 | Enrich with facts that each carry a source URL, and score fit from 0 to 100 with reasons. | 3 | |
+| R8 | Enrich with facts that each carry a source URL, and score fit from 0 to 100 with reasons. | 3 | Built |
 | R9 | Find up to 3 people in buying roles with their source page. Collect site addresses, guess patterns and check each address. If the checker can't run, check only that the domain takes mail and mark the address as not fully checked. | 4 | |
-| R10 | Show progress steps in the chat, then a results table and an Excel file. | 1 to 5 | Progress steps and a simple leads table built; Excel to come |
+| R10 | Show progress steps in the chat, then a results table and an Excel file. | 1 to 5 | Progress steps, a leads table and a PDF with every detail built; Excel to come |
 | R11 | Good or bad buttons and a reason on each lead. Turn feedback into proposed rules, ask before using them, and save approved rules. | 6 | Rules table built |
 | R12 | When a client comes back, load its brief, rules and known companies, and find only new ones. | 1 and 5 | Built |
 | R13 | Log tokens and cost for every Claude call and show the run's cost at the end. | 1 | Built, for each chat and each search |
@@ -295,6 +303,7 @@ Each stage ends with a check before the next one starts.
 | Read PDF, Word, Excel, PowerPoint and CSV | [microsoft/markitdown](https://github.com/microsoft/markitdown) | MIT | Stage 1 |
 | Typed Claude calls | [anthropics/anthropic-sdk-python](https://github.com/anthropics/anthropic-sdk-python) (structured outputs with Pydantic) | MIT | Stage 1 |
 | Excel reading and export | openpyxl | MIT | Stage 1 |
+| PDF of the leads | reportlab | BSD | Stage 3 |
 | Storage | SQLite, built into Python | Public domain | Stage 1 |
 | Agent loop and resume | [langchain-ai/langgraph](https://github.com/langchain-ai/langgraph) with its SQLite checkpointer | MIT | Stage 2 |
 | Web search | [deedy5/ddgs](https://github.com/deedy5/ddgs) | MIT | Stage 2 |
@@ -334,14 +343,14 @@ elara-agent/
       contacts.py         # phone and general email from the company's own site
       plan_queries.py  search.py  sort_pages.py  crawl_lists.py
       extract_companies.py  clean.py  quick_fit.py
-      enrich.py  score_fit.py  find_people.py  find_emails.py  check_emails.py  # (stages 3 and 4)
+      enrich.py  score_fit.py  find_people.py  find_emails.py  check_emails.py  # (the last three: stage 4)
       save.py  learn.py   # (stages 5 and 6)
     tools/
       search.py           # ddgs, with a slot for SearXNG later
       crawler.py          # polite fetching, robots.txt, page limit; crawl4ai for text and JavaScript pages
       email_patterns.py   # (stage 4)
       email_checker.py    # (stage 4) HTTP client for the check-if-email-exists container, with an MX-only fallback
-      export.py           # (stage 5) Excel file
+      export.py           # PDF of a search's leads, saved in data/exports; (stage 5) Excel file
   data/elara.db           # created on first run, not committed
   tests/
     conftest.py
@@ -350,6 +359,8 @@ elara-agent/
     test_openrouter.py
     test_clean.py         # duplicates, exclusions, known leads, earlier searches
     test_crawler.py       # robots.txt, forbidden sites, redirects, limits
+    test_enrich.py        # which pages are read, which facts are believed
+    test_export.py        # the PDF
     test_graph.py         # the whole loop, its limits, pause and continue
     test_email_patterns.py  # (stage 4)
 ```
@@ -378,7 +389,7 @@ uv run chainlit run app.py       # opens http://localhost:8000
 `ELARA_PROVIDER=openrouter` and paste your key after `OPENROUTER_API_KEY=`, then restart. This shows that the app
 works; it doesn't show how good Claude's briefs are. A free account gets 20 free-model requests a minute and 50 a day.
 By default the app only uses hosts that don't store or train on prompts. When checked on 31 December 2026, only
-`z-ai/glm-5.3:free` had one. It is often busy, so the app retries three times. A search needs roughly 5 to 10 requests a round, so keep
+`z-ai/glm-5.3:free` had one. It is often busy, so the app retries for up to 4 minutes. A search needs roughly 5 to 10 requests a round, so keep
 `ELARA_TEST_LEAD_LIMIT` at 3 to 5 on a free account. If none is available, the chat says so, and
 you can allow the others with `ELARA_OPENROUTER_ALLOW_DATA_COLLECTION=true`. Do that only with made-up data, never
 client files. For real runs, set `ELARA_PROVIDER=anthropic`.
@@ -453,6 +464,7 @@ each run once runs exist; every call is in the `llm_calls` table.
 | Claude is called through the official Anthropic Python SDK (`messages.parse` with Pydantic models) instead of pydantic-ai | Same typed, validated outputs with one less layer, and direct access to token usage for the cost log |
 | The agent has its own page fetcher; crawl4ai turns pages into text and renders JavaScript | crawl4ai 0.9.7 crawls anyway when robots.txt fails to load, and saves files it meets; the agent must do neither |
 | Pages that need JavaScript open in the installed Edge or Chrome | No separate browser download |
+| Each search also gives a PDF | Asked for after stage 3; not in the PRD |
 | Phone numbers and general emails are collected in stage 2 | Asked for after the first try of stage 2; not in the PRD |
 | Requests with no client named don't share memory | They have nothing to do with each other |
 | OpenRouter can stand in for Claude while testing | Lets the chat be tried on free models before Elara's key is set up; Claude stays the default |

@@ -44,9 +44,44 @@ def kept(conn: sqlite3.Connection, run: int) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT *, (SELECT value FROM facts WHERE company = companies.id AND field = 'phone') AS phone, "
         "(SELECT value FROM facts WHERE company = companies.id AND field = 'email') AS email, "
-        "(SELECT value FROM facts WHERE company = companies.id AND field = 'contact_page') AS contact_page "
+        "(SELECT value FROM facts WHERE company = companies.id AND field = 'contact_page') AS contact_page, "
+        "(SELECT score FROM scores WHERE company = companies.id AND run = companies.run) AS score, "
+        "(SELECT reasons FROM scores WHERE company = companies.id AND run = companies.run) AS score_reasons "
         "FROM companies WHERE run = ? AND status = 'kept' ORDER BY id", (run,)
     ).fetchall()
+
+
+def best_first(conn: sqlite3.Connection, run: int) -> list[sqlite3.Row]:
+    """Kept companies by score; ones without a score last."""
+    return sorted(kept(conn, run), key=lambda r: -1 if r["score"] is None else r["score"], reverse=True)
+
+
+CONTACT_FIELDS = ("phone", "email", "contact_page")  # saved with the lead; the rest are facts about the company
+
+
+def facts(conn: sqlite3.Connection, company: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT field, value, source_url FROM facts WHERE company = ? AND field NOT IN (?, ?, ?) ORDER BY rowid",
+        (company, *CONTACT_FIELDS),
+    ).fetchall()
+
+
+def save_facts(conn: sqlite3.Connection, company: int, found: list[tuple[str, str, str]]) -> None:
+    """Replace what is known about a company with (field, value, source) facts."""
+    conn.execute("DELETE FROM facts WHERE company = ? AND field NOT IN (?, ?, ?)", (company, *CONTACT_FIELDS))
+    conn.executemany(
+        "INSERT INTO facts (company, field, value, source_url) VALUES (?, ?, ?, ?)", [(company, *f) for f in found]
+    )
+    conn.commit()
+
+
+def save_score(conn, company: int, run: int, score: int, reasons: list[str], sources: list[str]) -> None:
+    conn.execute("DELETE FROM scores WHERE company = ? AND run = ?", (company, run))
+    conn.execute(
+        "INSERT INTO scores (company, run, score, reasons, evidence) VALUES (?, ?, ?, ?, ?)",
+        (company, run, score, json.dumps(reasons), json.dumps(list(dict.fromkeys(sources)))),
+    )
+    conn.commit()
 
 
 def judged(conn: sqlite3.Connection, run: int) -> set[str]:

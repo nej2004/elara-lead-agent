@@ -2,7 +2,8 @@
 
 plan_queries -> search -> sort_pages -> crawl_lists -> extract_companies -> clean -> quick_fit -> decide
 decide -> quick_fit while enough found companies wait to be checked, -> search while planned searches are left,
-          -> plan_queries when they run out, -> end
+          -> plan_queries when they run out, -> enrich when the search is over
+enrich -> enrich until every kept company is read, -> score_fit -> end
 
 After each step LangGraph saves the state, so a stopped or paused run continues from its last finished step.
 """
@@ -22,9 +23,11 @@ from . import runs
 from .nodes.clean import clean
 from .nodes.common import Context, PauseRun, State, StopRun
 from .nodes.crawl_lists import crawl_lists
+from .nodes.enrich import MAX_PAGES, enrich
 from .nodes.extract_companies import extract_companies
 from .nodes.plan_queries import plan_queries
 from .nodes.quick_fit import quick_fit
+from .nodes.score_fit import score_fit
 from .nodes.search import search
 from .nodes.sort_pages import sort_pages
 
@@ -38,6 +41,10 @@ STEPS = {
     "extract_companies": (extract_companies, "Pulling out companies"),
     "clean": (clean, "Cleaning the list"),
     "quick_fit": (quick_fit, "Checking homepages"),
+}
+AFTER = {
+    "enrich": (enrich, "Reading about the leads"),
+    "score_fit": (score_fit, "Scoring the leads"),
 }
 MAX_PLANS = 6
 OnStep = Callable[[str, str | None], Awaitable[None]]  # (label, note); note is None when the step starts
@@ -64,8 +71,9 @@ async def decide(ctx: Context, state: State) -> dict:
     """Go on, or stop and say why."""
     if ctx.missing == 0:
         return {"stop": "it has the number of leads wanted"}
-    if ctx.crawler.spent:
-        return {"stop": f"the run's page limit was reached ({ctx.crawler.page_limit} pages)"}
+    limit = ctx.crawler.page_limit
+    if ctx.crawler.pages >= limit - min(limit // 2, MAX_PAGES * ctx.kept):  # keep enough pages to read about them
+        return {"stop": f"the run's page limit was reached ({limit} pages, part of them kept for reading about the leads)"}
     if not state.get("queries") and not _enough_waiting(ctx, state):
         history = state.get("kept_at_plan", [])
         if len(history) >= 2 and history[-2] == ctx.kept:  # two whole plans without one new lead
@@ -88,19 +96,22 @@ def build(ctx: Context, saver, on_step: OnStep):
 
     g = StateGraph(State)
     names = list(STEPS)
-    for name in names:
-        g.add_node(name, step(*STEPS[name]))
+    for name, (fn, label) in {**STEPS, **AFTER}.items():
+        g.add_node(name, step(fn, label))
 
     async def decide_node(state: State) -> dict:
         # Chosen here, not in the edge: LangGraph runs edges in another thread, where the database can't be used.
         out = await decide(ctx, state)
-        return {**out, "go": END if out["stop"] else _next(ctx, state)}
+        after = "enrich" if ctx.kept else END
+        return {**out, "go": after if out["stop"] else _next(ctx, state)}
 
     g.add_node("decide", decide_node)
     g.add_edge(START, names[0])
     for a, b in zip(names, [*names[1:], "decide"]):
         g.add_edge(a, b)
-    g.add_conditional_edges("decide", lambda state: state["go"], [END, "quick_fit", "search", "plan_queries"])
+    g.add_conditional_edges("decide", lambda state: state["go"], [END, "quick_fit", "search", "plan_queries", "enrich"])
+    g.add_conditional_edges("enrich", lambda state: state["go"], ["enrich", "score_fit"])
+    g.add_edge("score_fit", END)
     return g.compile(checkpointer=saver)
 
 

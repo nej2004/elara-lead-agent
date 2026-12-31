@@ -129,6 +129,14 @@ def test_brief_without_a_client_gets_the_general_one():
     assert out.brief.client_name == intake.NO_CLIENT
 
 
+def test_client_name_is_only_the_name():
+    def name(given):
+        return intake.clamp_draft(BriefDraft(brief=make_brief(client_name=given), questions=[])).brief.client_name
+
+    assert name("Pakkar (Pakkar Leather Exports) \u2014 heritage leather company, Chennai") == "Pakkar"
+    assert name("Pakkar - a tannery") == "Pakkar" and name("Rolls-Royce") == "Rolls-Royce"
+
+
 def test_brief_markdown():
     md = intake.brief_markdown(make_brief(exclude=[]), known_leads=150)
     assert "**Client:** Pakkar" in md

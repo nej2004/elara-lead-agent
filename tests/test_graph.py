@@ -8,7 +8,7 @@ from test_clean import FakeSearch, make_ctx
 
 from elara_agent import llm, openrouter, runs
 from elara_agent.graph import run_search
-from elara_agent.schemas import FoundCompanies, QueryPlan, QuickFits, SortedPages
+from elara_agent.schemas import FitScores, FoundCompanies, FoundFacts, QueryPlan, QuickFits, SortedPages
 from elara_agent.tools.crawler import Page
 from elara_agent.tools.search import Result
 
@@ -63,6 +63,14 @@ class Model:
             for pid, body in re.findall(r'<page id="(\d+)"[^>]*>\n(.*?)\n</page>', user, re.S):
                 out += [{"page_id": int(pid), "name": n, "website": f"{n.lower()}.com", "country": "Italy"} for n in re.findall(r"Brand\w+", body)]
             return FoundCompanies(companies=out)
+        if output is FoundFacts:
+            ids = re.findall(r'<page id="(\d+)"', user)
+            return FoundFacts(facts=[
+                *({"page_id": int(i), "field": "products", "value": "Shoes", "quote": "Homepage of https"} for i in ids),
+                {"page_id": 0, "field": "size", "value": "500 staff", "quote": "we employ 500 people in Italy"}])
+        if output is FitScores:
+            return FitScores(companies=[{"id": int(i), "score": 180, "reasons": ["Makes shoes."], "evidence": [0, 99]}
+                                        for i in re.findall(r'<company id="(\d+)"', user)])
         return QuickFits(companies=[
             {"id": int(i), "keep": self.keep and not name.endswith("2"), "reason": "makes shoes", "name": name, "country": "Italy"}
             for i, name in re.findall(r'<homepage id="(\d+)" company="([^"]+)"', user)])
@@ -88,6 +96,9 @@ def go(conn, tmp_path, monkeypatch):
 def test_finds_exactly_the_number_wanted(go, conn):
     ctx, out, steps = go(Model())
     assert all(r["phone"] == "+39 1" and r["email"] == "info@" + r["domain"] for r in runs.kept(conn, ctx.run))
+    for r in runs.kept(conn, ctx.run):
+        assert r["score"] == 100  # held to 0 to 100
+        assert [(f["field"], f["source_url"]) for f in runs.facts(conn, r["id"])] == [("products", "https://" + r["domain"])]
     kept = [r["name"] for r in runs.kept(conn, ctx.run)]
     assert out.finished and "number of leads" in out.reason and len(kept) == len(set(kept)) == 10
     assert not any(n.endswith("2") for n in kept) and "Invented Brand" not in kept
@@ -135,3 +146,19 @@ def test_a_daily_limit_pauses_and_the_run_continues_later(go, conn):
     assert out.finished and len(runs.kept(conn, ctx.run)) == 5
     assert steps[0].startswith("Checking homepages")  # carried on where it paused
     assert (len(ctx.search.asked), model.plans) == (searches, plans)
+
+
+def test_a_pause_while_scoring_keeps_the_facts(go, conn):
+    model = Model(fail={"score_fit": openrouter.AccountProblem("50 a day")})
+    ctx, out, _ = go(model, target=4)
+    assert not out.finished and all(r["score"] is None for r in runs.kept(conn, ctx.run))
+    read = model.calls.count("enrich")
+    _, out, steps = go(model, target=4, ctx=ctx, resume=True)
+    assert out.finished and "number of leads" in out.reason
+    assert all(r["score"] == 100 for r in runs.kept(conn, ctx.run))
+    assert model.calls.count("enrich") == read == 2 and len(steps) == 1
+
+
+def test_a_lost_answer_leaves_leads_unscored_not_lost(go, conn):
+    ctx, out, _ = go(Model(fail={"score_fit": ValueError("bad json")}), target=3)
+    assert out.finished and [r["score"] for r in runs.kept(conn, ctx.run)] == [None] * 3

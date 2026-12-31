@@ -19,7 +19,7 @@ from .config import settings
 T = TypeVar("T", bound=BaseModel)
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
-BUSY_WAITS = (5, 15, 45)  # seconds before each retry when a free host is busy
+BUSY_WAITS = (10, 30, 60, 120)  # seconds before each retry when a free host is busy
 
 
 class OpenRouterError(RuntimeError):

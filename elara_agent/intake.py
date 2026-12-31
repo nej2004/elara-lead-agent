@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -230,8 +231,9 @@ def clamp_draft(draft: BriefDraft) -> BriefDraft:
     brief = draft.brief
     if brief.number_wanted < 1:
         brief = brief.model_copy(update={"number_wanted": 50})
-    if not brief.client_name.strip():
-        brief = brief.model_copy(update={"client_name": NO_CLIENT})
+    # The name is how a client is found again, so a description after it must not become part of it.
+    name = re.split(r"\s*[(;:,\n]|\s+[\u2014\u2013-]\s+", brief.client_name.strip(), maxsplit=1)[0].strip()
+    brief = brief.model_copy(update={"client_name": name or NO_CLIENT})
     return BriefDraft(brief=brief, questions=questions)
 
 

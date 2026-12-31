@@ -2,6 +2,7 @@
 
 Stage 1: uploads, reading documents, writing the brief, questions, and Confirm.
 Stage 2: after Confirm, search for companies, show each step, and list the leads kept.
+Stage 3: a fit score with reasons for each lead, and the facts behind it with their sources.
 Run with:  uv run chainlit run app.py
 """
 
@@ -9,9 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import json
 import logging
 import shutil
 import tempfile
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -246,7 +249,7 @@ def _launch(run: int, client_id: int, brief: Brief, resume: bool) -> None:
 
 def _cell(text: str) -> str:
     """Text from the web, made safe for a table cell."""
-    text = " ".join(text.split())
+    text = " ".join(w if len(w) <= 50 else w[:47] + "..." for w in text.split())  # long addresses widen the page
     for char in "\\|[]<>*_`":
         text = text.replace(char, "\\" + char)
     return text
@@ -257,16 +260,31 @@ def _link(url: str) -> str:
 
 
 def _leads_table(rows) -> str:
-    lines = ["| # | Company | Country | Phone | Email | Why it fits | Found on |", "| --- | --- | --- | --- | --- | --- | --- |"]
-    for i, r in enumerate(rows, 1):
+    lines = ["| Fit | Company | Country | Phone | Email | Why | Found on |", "| --- | --- | --- | --- | --- | --- | --- |"]
+    for r in rows:
         source = _link(r["first_source"])
+        why = (json.loads(r["score_reasons"] or "[]") or [r["reason"]])[0]  # the rest are listed with the facts
         missing = f"[contact page](<{_link(r['contact_page'])}>)" if r["contact_page"] else "not found"
         lines.append(
-            f"| {i} | [{_cell(r['name'])}](https://{r['domain']}) | {_cell(r['country']) or '?'} "
+            f"| {'?' if r['score'] is None else r['score']} | [{_cell(r['name'])}](https://{r['domain']}) | {_cell(r['country']) or '?'} "
             f"| {_cell(r['phone'] or '') or missing} | {_cell(r['email'] or '') or missing} "
-            f"| {_cell(r['reason'])} | [source](<{source}>) |"
+            f"| {_cell(why)} | [source](<{source}>) |"
         )
     return "\n".join(lines)
+
+
+def _facts_text(conn, rows) -> str:
+    """What was found about each lead, every fact linked to the page that states it."""
+    parts = []
+    for r in rows:
+        facts = [
+            f"- **{f['field'].replace('_', ' ').capitalize()}:** {_cell(f['value'])} ([source](<{_link(f['source_url'])}>))"
+            for f in runs.facts(conn, r["id"])
+        ]
+        reasons = " ".join(json.loads(r["score_reasons"] or "[]"))
+        score = f" {r['score']}/100. {_cell(reasons)}" if r["score"] is not None else ""
+        parts.append(f"**{_cell(r['name'])}**{score}\n\n" + ("\n".join(facts) or "- No facts found on its website."))
+    return "### What the agent found out\n\n" + "\n\n".join(parts)
 
 
 async def _search(run: int, client_id: int, brief: Brief, resume: bool) -> None:
@@ -314,7 +332,7 @@ async def _search(run: int, client_id: int, brief: Brief, resume: bool) -> None:
         reason = f"something went wrong ({type(exc).__name__})"
     await controls.remove_actions()
 
-    rows = runs.kept(conn, run)
+    rows = runs.best_first(conn, run)
     lines = [f"**{len(rows)} of {target} leads found.** The search {'ended' if finished else 'paused'}: {reason}."]
     if rows:
         lines.append(_leads_table(rows))
@@ -328,7 +346,26 @@ async def _search(run: int, client_id: int, brief: Brief, resume: bool) -> None:
     actions = []
     if not finished:
         actions = [cl.Action(name="continue_search", payload={"run": run}, label="Continue search")]
-    await cl.Message(content="\n\n".join(lines), actions=actions).send()
+    if any(r["score"] is not None for r in rows):
+        await cl.Message(content=_facts_text(conn, rows)).send()
+    files = []
+    if rows:
+        try:
+            path = await asyncio.to_thread(_make_pdf, run)
+            files = [cl.File(name=path.name, path=str(path), display="inline")]
+            lines.append("All the details are in the PDF below.")
+        except Exception:
+            log.exception("PDF failed")
+            lines.append("The PDF could not be made; the leads are saved.")
+    await cl.Message(content="\n\n".join(lines), actions=actions, elements=files).send()
+
+
+def _make_pdf(run: int) -> Path:
+    from elara_agent.tools.export import make_pdf
+
+    # Runs in another thread, where the chat's own database connection can't be used.
+    with closing(db.connect()) as conn:
+        return make_pdf(conn, run, settings.db_path.with_name("exports"))
 
 
 @cl.action_callback("stop_search")

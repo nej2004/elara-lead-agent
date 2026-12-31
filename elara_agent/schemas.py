@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 
 class Brief(BaseModel):
-    client_name: str = Field(description="The client the leads are for, e.g. Pakkar")
+    client_name: str = Field(description="Only the short name of the client the leads are for, e.g. Pakkar")
     what_client_sells: str = Field(description="What the client sells, in one or two sentences")
     buyer_types: list[str] = Field(description="Kinds of companies that buy from the client")
     products: list[str] = Field(description="Products the buyers make or sell")
@@ -85,16 +85,31 @@ class Company(BaseModel):
     source_url: str = ""
 
 
-class LeadFacts(BaseModel):
-    field: str
-    value: str
-    source_url: str
+# ----- stage 3: facts and fit scores -----
+
+FactField = Literal["what_they_do", "products", "production", "materials", "size", "location", "markets", "other"]
+
+
+class LeadFact(BaseModel):
+    page_id: int = Field(description="The id of the page that states it")
+    field: FactField
+    value: str = Field(description="The fact in one short English sentence")
+    quote: str = Field(description="5 to 25 words copied exactly from that page")
+
+
+class FoundFacts(BaseModel):
+    facts: list[LeadFact]
 
 
 class FitScore(BaseModel):
-    score: int
+    id: int = Field(description="The company's id")
+    score: int = Field(description="0 to 100")
     reasons: list[str]
-    evidence: list[str]
+    evidence: list[int] = Field(description="Ids of the facts behind the reasons")
+
+
+class FitScores(BaseModel):
+    companies: list[FitScore]
 
 
 class Person(BaseModel):
