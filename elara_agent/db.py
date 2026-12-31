@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS companies (
     first_source TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'found',  -- known (from an upload), kept, dropped
     reason TEXT NOT NULL DEFAULT '',
+    run INTEGER REFERENCES runs(id),  -- the run that kept or dropped it
     UNIQUE (client, domain)
 );
 CREATE TABLE IF NOT EXISTS facts (
@@ -128,4 +129,6 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    if "run" not in {r["name"] for r in conn.execute("PRAGMA table_info(companies)")}:  # made before stage 2
+        conn.execute("ALTER TABLE companies ADD COLUMN run INTEGER REFERENCES runs(id)")
     return conn

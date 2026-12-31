@@ -7,9 +7,14 @@ dependencies = [
     "chainlit>=2.0",
     "anthropic>=0.70",
     "markitdown[pdf,docx,xlsx,pptx]>=0.1",
+    "httpx>=0.28",
     "openpyxl>=3.1",
     "python-dotenv>=1.0",
-    # Stage 2 onward adds: langgraph, langgraph-checkpoint-sqlite, ddgs, crawl4ai, dnspython, httpx
+    "langgraph>=1.0",
+    "langgraph-checkpoint-sqlite>=3.0",
+    "ddgs>=9.0",
+    "crawl4ai>=0.7",
+    # Stage 4 adds: dnspython
 ]
 
 [dependency-groups]

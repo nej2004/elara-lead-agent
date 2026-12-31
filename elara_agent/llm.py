@@ -1,17 +1,20 @@
 """Typed Claude calls with token and cost logging (R13).
 
 Uses the official Anthropic SDK's structured outputs (`messages.parse` with a
-Pydantic model), so every call returns a validated object.
+Pydantic model), so every call returns a validated object. For testing without a
+Claude key, ELARA_PROVIDER=openrouter sends the same calls to OpenRouter instead.
 """
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from typing import TypeVar
 
 import anthropic
 from pydantic import BaseModel
 
+from . import openrouter
 from .config import settings
 
 T = TypeVar("T", bound=BaseModel)
@@ -21,6 +24,14 @@ _client: anthropic.AsyncAnthropic | None = None
 
 class ClaudeRefused(RuntimeError):
     """Claude declined the request (stop_reason == 'refusal')."""
+
+
+def missing_key() -> str | None:
+    """A message for the chat if the chosen provider has no key, else None."""
+    name = "OPENROUTER_API_KEY" if settings.provider == "openrouter" else "ANTHROPIC_API_KEY"
+    if os.getenv(name, "").strip():
+        return None
+    return f"No API key found. Open `.env`, paste your key after `{name}=`, save, and restart the chat."
 
 
 def client() -> anthropic.AsyncAnthropic:
@@ -46,23 +57,22 @@ def cost_usd(model: str, usage) -> float:
 
 def log_call(conn: sqlite3.Connection, *, chat: str, run: int | None, purpose: str, model: str, usage) -> float:
     cost = cost_usd(model, usage)
+    _save_call(
+        conn, chat, run, purpose, model, usage.input_tokens, usage.output_tokens,
+        getattr(usage, "cache_read_input_tokens", 0) or 0,
+        getattr(usage, "cache_creation_input_tokens", 0) or 0,
+        cost,
+    )
+    return cost
+
+
+def _save_call(conn: sqlite3.Connection, *values) -> None:
     conn.execute(
         "INSERT INTO llm_calls (chat, run, purpose, model, input_tokens, output_tokens, "
         "cache_read_tokens, cache_write_tokens, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            chat,
-            run,
-            purpose,
-            model,
-            usage.input_tokens,
-            usage.output_tokens,
-            getattr(usage, "cache_read_input_tokens", 0) or 0,
-            getattr(usage, "cache_creation_input_tokens", 0) or 0,
-            cost,
-        ),
+        values,
     )
     conn.commit()
-    return cost
 
 
 def chat_cost(conn: sqlite3.Connection, chat: str) -> float:
@@ -82,6 +92,13 @@ async def parse(
     max_tokens: int = 16000,
 ) -> T:
     """One Claude call that returns a validated `output` object and logs its cost."""
+    if settings.provider == "openrouter":
+        reply = await openrouter.complete(output, system, user, max_tokens)
+        _save_call(
+            conn, chat, run, purpose, reply.model, reply.input_tokens, reply.output_tokens, 0, 0, reply.cost_usd
+        )
+        return openrouter.validate(reply, output)
+
     model = settings.model_strong if strong else settings.model_cheap
     response = await client().messages.parse(
         model=model,

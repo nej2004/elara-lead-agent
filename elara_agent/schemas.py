@@ -6,6 +6,8 @@ fill them in without changing the data model.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -27,6 +29,53 @@ class BriefDraft(BaseModel):
     questions: list[str] = Field(
         description="At most 3 short questions, only for facts that are missing and needed. Empty if none."
     )
+
+
+# ----- stage 2: what Claude returns while finding leads -----
+
+QueryStyle = Literal["trade_fair", "association", "directory", "ranking", "direct", "other"]
+
+
+class PlannedQuery(BaseModel):
+    text: str = Field(description="The search, as typed into a search engine")
+    style: QueryStyle
+
+
+class QueryPlan(BaseModel):
+    queries: list[PlannedQuery]
+
+
+class SortedPage(BaseModel):
+    id: int = Field(description="The result's id")
+    page_type: Literal["list", "company", "skip"]
+    company_name: str = Field(description="For a company page: the company's name. Otherwise empty.")
+
+
+class SortedPages(BaseModel):
+    pages: list[SortedPage]
+
+
+class FoundCompany(BaseModel):
+    page_id: int
+    name: str
+    website: str = Field(description="The company's own website if the page gives it. Otherwise empty.")
+    country: str = Field(description="Country if the page gives it. Otherwise empty.")
+
+
+class FoundCompanies(BaseModel):
+    companies: list[FoundCompany]
+
+
+class QuickFit(BaseModel):
+    id: int = Field(description="The company's id")
+    keep: bool
+    reason: str = Field(description="One short sentence based on the homepage")
+    name: str = Field(description="The company's name as its homepage gives it")
+    country: str = Field(description="Where the company is based, if the homepage shows it. Otherwise empty.")
+
+
+class QuickFits(BaseModel):
+    companies: list[QuickFit]
 
 
 class Company(BaseModel):

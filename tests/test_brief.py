@@ -117,6 +117,18 @@ def test_prompt_includes_docs_memory_and_conversation(conn):
     assert "PERSON: 50 more leads please" in prompt
 
 
+def test_a_message_alone_is_enough():
+    prompt = intake.build_brief_prompt([("person", "20 Italian shoe brands")], docs=[], memory=None)
+    assert "PERSON: 20 Italian shoe brands" in prompt
+    assert "<document" not in prompt and "<client_memory" not in prompt
+    assert "Never ask for a document or a lead list" in intake.BRIEF_SYSTEM
+
+
+def test_brief_without_a_client_gets_the_general_one():
+    out = intake.clamp_draft(BriefDraft(brief=make_brief(client_name=" "), questions=[]))
+    assert out.brief.client_name == intake.NO_CLIENT
+
+
 def test_brief_markdown():
     md = intake.brief_markdown(make_brief(exclude=[]), known_leads=150)
     assert "**Client:** Pakkar" in md
@@ -144,6 +156,12 @@ def test_find_client_in_text(conn):
     memory.get_or_create_client(conn, "Pakkar Group")
     assert memory.find_client_in_text(conn, "More leads for PAKKAR GROUP please")[1] == "Pakkar Group"
     assert memory.find_client_in_text(conn, "leads for someone new") is None
+
+
+def test_unnamed_requests_do_not_share_memory(conn):
+    memory.get_or_create_client(conn, memory.NO_CLIENT)
+    assert memory.find_client_in_text(conn, "General") is None
+    assert memory.find_client_in_text(conn, "10 general contractors in Spain") is None
 
 
 # ----- cost logging --------------------------------------------------------------------------

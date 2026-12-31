@@ -1,28 +1,44 @@
 """Chainlit chat for the Elara lead agent.
 
 Stage 1: uploads, reading documents, writing the brief, questions, and Confirm.
+Stage 2: after Confirm, search for companies, show each step, and list the leads kept.
 Run with:  uv run chainlit run app.py
 """
 
 from __future__ import annotations
 
 import asyncio
+import atexit
 import logging
-import os
+import shutil
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import quote
 
 import chainlit as cl
+import chainlit.config
 
-from elara_agent import db, intake, llm, memory
+from elara_agent import db, intake, llm, memory, runs
+from elara_agent.config import settings
 from elara_agent.intake import UploadedDoc
 from elara_agent.memory import ClientMemory
-from elara_agent.schemas import BriefDraft
+from elara_agent.schemas import Brief, BriefDraft
 
 log = logging.getLogger("elara")
 
+# Chainlit keeps uploads in the project folder until the chat ends, under two long names. In a deep
+# folder that passes Windows' 260-character path limit and every upload fails, so use a short one.
+_upload_dir = tempfile.mkdtemp(prefix="elara-")
+chainlit.config.FILES_DIRECTORY = Path(_upload_dir)
+atexit.register(shutil.rmtree, _upload_dir, ignore_errors=True)
+
 WELCOME = """**Elara lead agent**
 
-Tell me what leads you want and for which client, and drop in any documents you have:
-a company profile, a report, or a list of leads you already know (PDF, Word, Excel, PowerPoint or CSV).
+Tell me what leads you want. That's all I need to start.
+
+Documents are optional. If you have a company profile, a report, or a list of leads you already know,
+drop it in and I'll use it (PDF, Word, Excel, PowerPoint or CSV).
 
 For example: *Find 50 European brands that make shoes or bags and buy finished leather, for Pakkar.*
 
@@ -34,7 +50,10 @@ def _chat_id() -> str:
 
 
 def _cost_line(conn) -> str:
-    return f"Claude cost in this chat so far: ${llm.chat_cost(conn, _chat_id()):.4f}"
+    cost = llm.chat_cost(conn, _chat_id())
+    if settings.provider == "openrouter":
+        return f"Test mode on OpenRouter, not Claude. Cost in this chat so far: ${cost:.4f}"
+    return f"Claude cost in this chat so far: ${cost:.4f}"
 
 
 @cl.on_chat_start
@@ -44,6 +63,13 @@ async def start() -> None:
     cl.user_session.set("draft", None)  # BriefDraft | None
     cl.user_session.set("memory", None)  # ClientMemory | None
     await cl.Message(content=WELCOME).send()
+    last = runs.unfinished(db.connect())
+    if last is not None and last["id"] not in _active:
+        await cl.Message(
+            content=f"The last search, for **{last['client_name']}**, didn't finish: "
+                    f"{last['stop_reason'] or 'the app was closed'}. It has {last['leads_kept']} leads so far.",
+            actions=[cl.Action(name="continue_search", payload={"run": last["id"]}, label="Continue that search")],
+        ).send()
 
 
 async def _read_uploads(message: cl.Message) -> list[UploadedDoc]:
@@ -95,10 +121,12 @@ async def _brief(conn, conversation, docs, mem) -> BriefDraft:
 
 @cl.on_message
 async def on_message(message: cl.Message) -> None:
-    if not os.getenv("ANTHROPIC_API_KEY"):
-        await cl.Message(
-            content="No Claude API key found. Copy `.env.example` to `.env`, add `ANTHROPIC_API_KEY`, and restart the chat."
-        ).send()
+    if (problem := llm.missing_key()) is not None:
+        await cl.Message(content=problem).send()
+        return
+
+    if _running() is not None:
+        await cl.Message(content="A search is running. Wait for it to finish, or press Stop search first.").send()
         return
 
     conn = db.connect()
@@ -151,7 +179,7 @@ async def on_message(message: cl.Message) -> None:
 
     await cl.Message(
         content=body,
-        actions=[cl.Action(name="confirm_brief", payload={"client": draft.brief.client_name}, label="Confirm brief")],
+        actions=[cl.Action(name="confirm_brief", payload={"brief": memory.brief_as_json(draft.brief)}, label="Confirm brief")],
     ).send()
 
 
@@ -161,8 +189,12 @@ async def confirm_brief(action: cl.Action) -> None:
     if draft is None:
         await cl.Message(content="There's no brief to confirm yet.").send()
         return
-    if draft.brief.client_name != action.payload.get("client"):
+    if memory.brief_as_json(draft.brief) != action.payload.get("brief"):  # a button under an older brief
         await cl.Message(content="That brief has been replaced. Confirm the latest one.").send()
+        return
+
+    if _running() is not None:
+        await cl.Message(content="A search is already running.").send()
         return
 
     conn = db.connect()
@@ -177,7 +209,8 @@ async def confirm_brief(action: cl.Action) -> None:
             known_total += len(d.leads)
             new_known += memory.add_known_companies(conn, client_id, d.leads, source=f"upload:{d.file_name}")
     cl.user_session.set("docs", [])  # saved now
-    cl.user_session.set("memory", memory.load_memory(conn, client_id))
+    if draft.brief.client_name != memory.NO_CLIENT:
+        cl.user_session.set("memory", memory.load_memory(conn, client_id))
     cl.user_session.set("confirmed", {"client_id": client_id, "version": version})
 
     await action.remove()
@@ -189,6 +222,137 @@ async def confirm_brief(action: cl.Action) -> None:
             f"Marked {known_total} companies from your lead lists as known ({new_known} new to memory); "
             "the search will skip them and report how many it finds on its own."
         )
-    lines.append("Searching for leads comes in stage 2 of the build.")
-    lines.append(f"_{_cost_line(conn)}_")
     await cl.Message(content="\n\n".join(lines)).send()
+    _launch(runs.start(conn, client_id, version), client_id, draft.brief, resume=False)
+
+
+# ----- the search ---------------------------------------------------------------------------
+
+_active: dict[int, asyncio.Task] = {}  # run id -> its task, for every open chat
+
+
+def _running() -> asyncio.Task | None:
+    task = cl.user_session.get("search")
+    return task if task is not None and not task.done() else None
+
+
+def _launch(run: int, client_id: int, brief: Brief, resume: bool) -> None:
+    """Search in the background, so the chat stays usable and Stop works."""
+    task = asyncio.create_task(_search(run, client_id, brief, resume))
+    _active[run] = task
+    task.add_done_callback(lambda _: _active.pop(run, None))
+    cl.user_session.set("search", task)
+
+
+def _cell(text: str) -> str:
+    """Text from the web, made safe for a table cell."""
+    text = " ".join(text.split())
+    for char in "\\|[]<>*_`":
+        text = text.replace(char, "\\" + char)
+    return text
+
+
+def _link(url: str) -> str:
+    return quote(url, safe=":/?&=%#@+,;~!$'*.-_")
+
+
+def _leads_table(rows) -> str:
+    lines = ["| # | Company | Country | Phone | Email | Why it fits | Found on |", "| --- | --- | --- | --- | --- | --- | --- |"]
+    for i, r in enumerate(rows, 1):
+        source = _link(r["first_source"])
+        missing = f"[contact page](<{_link(r['contact_page'])}>)" if r["contact_page"] else "not found"
+        lines.append(
+            f"| {i} | [{_cell(r['name'])}](https://{r['domain']}) | {_cell(r['country']) or '?'} "
+            f"| {_cell(r['phone'] or '') or missing} | {_cell(r['email'] or '') or missing} "
+            f"| {_cell(r['reason'])} | [source](<{source}>) |"
+        )
+    return "\n".join(lines)
+
+
+async def _search(run: int, client_id: int, brief: Brief, resume: bool) -> None:
+    from elara_agent.graph import run_search  # these load slowly, so only when a search starts
+    from elara_agent.nodes.common import Context
+    from elara_agent.tools.crawler import Crawler
+    from elara_agent.tools.search import DdgsSearch
+
+    conn = db.connect()
+    limit = settings.test_lead_limit
+    target = min(brief.number_wanted, limit) if limit > 0 else brief.number_wanted
+    text = f"{'Continuing the search' if resume else 'Searching'} for {target} companies. This takes a few minutes."
+    if target < brief.number_wanted:
+        text += f" You asked for {brief.number_wanted}; runs are kept to {limit} while testing (`ELARA_TEST_LEAD_LIMIT`)."
+    controls = cl.Message(
+        content=text, actions=[cl.Action(name="stop_search", payload={"run": run}, label="Stop search")]
+    )
+    await controls.send()
+
+    current: list[cl.Step] = []
+
+    async def on_step(label: str, note: str | None) -> None:
+        if note is None:
+            current[:] = [cl.Step(name=label, type="tool", default_open=True)]
+            await current[0].send()
+        else:
+            step = current[0]
+            step.output = note
+            step.end = datetime.now(UTC).isoformat()
+            await step.update()
+
+    known_found, reason, finished = 0, "you stopped it", False
+    try:
+        async with Crawler(settings.run_page_limit, settings.browser) as crawler:
+            ctx = Context(
+                conn=conn, client=client_id, run=run, brief=brief, target=target, search=DdgsSearch(),
+                crawler=crawler, rules=memory.load_memory(conn, client_id).approved_rules, chat=_chat_id(),
+            )
+            out = await run_search(ctx, on_step, settings.db_path.with_name("checkpoints.db"), resume)
+            known_found, reason, finished = out.known_found, out.reason, out.finished
+    except asyncio.CancelledError:
+        pass  # Stop was pressed; the run is saved and can be continued
+    except Exception as exc:
+        log.exception("Search failed")
+        reason = f"something went wrong ({type(exc).__name__})"
+    await controls.remove_actions()
+
+    rows = runs.kept(conn, run)
+    lines = [f"**{len(rows)} of {target} leads found.** The search {'ended' if finished else 'paused'}: {reason}."]
+    if rows:
+        lines.append(_leads_table(rows))
+    uploaded = conn.execute(
+        "SELECT COUNT(*) FROM companies WHERE client = ? AND status = 'known'", (client_id,)
+    ).fetchone()[0]
+    if uploaded:
+        lines.append(f"The search also came across {known_found} of your {uploaded} known leads on its own.")
+    what = "Free test models" if settings.provider == "openrouter" else "Claude"
+    lines.append(f"_{what} cost for this search: ${runs.cost(conn, run):.4f}_")
+    actions = []
+    if not finished:
+        actions = [cl.Action(name="continue_search", payload={"run": run}, label="Continue search")]
+    await cl.Message(content="\n\n".join(lines), actions=actions).send()
+
+
+@cl.action_callback("stop_search")
+async def stop_search(action: cl.Action) -> None:
+    task = _active.get(action.payload.get("run"))
+    if task is not None:
+        task.cancel()
+
+
+@cl.action_callback("continue_search")
+async def continue_search(action: cl.Action) -> None:
+    last = runs.unfinished(db.connect())
+    if last is None or last["id"] != action.payload.get("run") or last["id"] in _active or _running() is not None:
+        await cl.Message(content="That search is running, finished, or was replaced by a newer one.").send()
+        return
+    if (problem := llm.missing_key()) is not None:
+        await cl.Message(content=problem).send()
+        return
+    await action.remove()
+    _launch(last["id"], last["client"], Brief.model_validate_json(last["brief_json"]), resume=True)
+
+
+@cl.on_chat_end
+async def end() -> None:
+    task = _running()
+    if task is not None:
+        task.cancel()

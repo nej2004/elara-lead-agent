@@ -8,6 +8,8 @@ from dataclasses import dataclass
 
 from .schemas import Brief
 
+NO_CLIENT = "General"  # used when the person names no client
+
 
 @dataclass
 class ClientMemory:
@@ -21,11 +23,14 @@ class ClientMemory:
 
 
 def find_client_in_text(conn: sqlite3.Connection, text: str) -> tuple[int, str] | None:
-    """Find a saved client named in the text, longest name first, without calling Claude."""
+    """Find a saved client named in the text, longest name first, without calling Claude.
+
+    Never returns NO_CLIENT: unnamed requests are unrelated, so none should start from another's brief.
+    """
     lowered = text.lower()
     rows = conn.execute("SELECT id, name FROM clients ORDER BY length(name) DESC").fetchall()
     for row in rows:
-        if row["name"].lower() in lowered:
+        if row["name"] != NO_CLIENT and row["name"].lower() in lowered:
             return row["id"], row["name"]
     return None
 

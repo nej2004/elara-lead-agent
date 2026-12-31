@@ -11,7 +11,7 @@ from pathlib import Path
 from . import llm
 from .config import settings
 from .domains import normalize_domain
-from .memory import ClientMemory, brief_as_json
+from .memory import NO_CLIENT, ClientMemory, brief_as_json
 from .schemas import Brief, BriefDraft
 
 SUPPORTED = {".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".csv", ".txt", ".md"}
@@ -163,6 +163,9 @@ new leads are wanted.
 
 Rules:
 - Use only what the person said, the documents and the client's memory. Do not invent facts.
+- Documents, lead lists and earlier client data are optional. If there are none, write the brief from the
+  conversation alone. Never ask for a document or a lead list, and never say one is missing.
+- If no client is named, write "{NO_CLIENT}" as the client and do not ask.
 - When the person corrects or answers something, their latest words win over the documents.
 - If the client has an earlier confirmed brief, start from it and change only what the conversation changes.
 - Lead lists the person uploaded are known leads: they are handled separately; do not list them in the brief.
@@ -227,6 +230,8 @@ def clamp_draft(draft: BriefDraft) -> BriefDraft:
     brief = draft.brief
     if brief.number_wanted < 1:
         brief = brief.model_copy(update={"number_wanted": 50})
+    if not brief.client_name.strip():
+        brief = brief.model_copy(update={"client_name": NO_CLIENT})
     return BriefDraft(brief=brief, questions=questions)
 
 
