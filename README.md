@@ -189,6 +189,8 @@ The agent is a LangGraph graph that loops until it has enough leads. Steps 1 to 
 - A fact is saved only if the words it rests on are really on the page. Each one links to that page.
 - The stronger model then scores all leads from 0 to 100 using only the saved facts, with up to 3 reasons. Missing
   information keeps a score moderate. The chat lists leads best first; a lead that could not be scored shows `?`.
+- Each search gives a PDF with every detail. The chat offers the PDFs of the last 3 searches whenever it opens, and
+  they are kept in `data/exports`.
 
 Graph order in `graph.py` (steps up to score_fit are built):
 

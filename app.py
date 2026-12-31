@@ -66,6 +66,7 @@ async def start() -> None:
     cl.user_session.set("draft", None)  # BriefDraft | None
     cl.user_session.set("memory", None)  # ClientMemory | None
     await cl.Message(content=WELCOME).send()
+    await _offer_past_leads()
     last = runs.unfinished(db.connect())
     if last is not None and last["id"] not in _active:
         await cl.Message(
@@ -360,12 +361,28 @@ async def _search(run: int, client_id: int, brief: Brief, resume: bool) -> None:
     await cl.Message(content="\n\n".join(lines), actions=actions, elements=files).send()
 
 
-def _make_pdf(run: int) -> Path:
+async def _offer_past_leads() -> None:
+    """Attach the PDFs of recent searches. A link in an older chat dies when that chat or the app closes."""
+    files = []
+    for run in runs.recent_finished(db.connect()):
+        try:
+            path = await asyncio.to_thread(_make_pdf, run, True)
+            files.append(cl.File(name=path.name, path=str(path), display="inline"))
+        except Exception:
+            log.exception("PDF of search %s failed", run)
+    if files:
+        await cl.Message(content="Leads from your recent searches:", elements=files).send()
+
+
+def _make_pdf(run: int, reuse: bool = False) -> Path:
     from elara_agent.tools.export import make_pdf
 
+    folder = settings.db_path.with_name("exports")
+    if reuse and (made := sorted(folder.glob(f"* search {run}.pdf"))):
+        return made[-1]
     # Runs in another thread, where the chat's own database connection can't be used.
     with closing(db.connect()) as conn:
-        return make_pdf(conn, run, settings.db_path.with_name("exports"))
+        return make_pdf(conn, run, folder)
 
 
 @cl.action_callback("stop_search")

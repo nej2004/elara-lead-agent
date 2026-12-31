@@ -40,6 +40,13 @@ def unfinished(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return row if row and row["finished_at"] is None else None
 
 
+def recent_finished(conn: sqlite3.Connection, limit: int = 3) -> list[int]:
+    """The newest finished searches that found leads."""
+    return [r["id"] for r in conn.execute(
+        "SELECT id FROM runs WHERE finished_at IS NOT NULL AND leads_kept > 0 ORDER BY id DESC LIMIT ?", (limit,)
+    )]
+
+
 def kept(conn: sqlite3.Connection, run: int) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT *, (SELECT value FROM facts WHERE company = companies.id AND field = 'phone') AS phone, "

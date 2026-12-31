@@ -28,3 +28,14 @@ def test_pdf_has_all_details_best_first(conn, tmp_path):
 
 def test_file_name_is_safe():
     assert file_name("A/B: C?", 3, "2026-12-31") == "AB C leads 2026-12-31 search 3.pdf"
+
+
+def test_recent_searches_are_only_finished_ones_with_leads(conn):
+    ids = []
+    for i, finished in enumerate((True, True, False)):
+        ctx = make_ctx(conn, products=[str(i)])
+        if i != 1:
+            runs.save_company(conn, ctx.client, ctx.run, found("A", f"a{i}.com"), True, "")
+        runs.note_progress(conn, ctx.run, "done", finished)
+        ids.append(ctx.run)
+    assert runs.recent_finished(conn) == [ids[0]]
