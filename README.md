@@ -269,6 +269,8 @@ on record (R13).
 
 ## Build stages
 
+This version ends at stage 3. [REMAINING.md](REMAINING.md) lists what is left to build.
+
 Each stage ends with a check before the next one starts.
 
 | Stage | Hours | Build | Check |
